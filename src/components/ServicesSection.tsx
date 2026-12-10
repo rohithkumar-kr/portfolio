@@ -1,178 +1,215 @@
+
 "use client";
 
-import React, { useState } from "react";
-import ScrollReveal from "./ScrollReveal";
+import React, { useEffect, useState } from "react";
 import { portfolioData } from "@/data/portfolio";
 
 export default function ServicesSection() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [visibleRows, setVisibleRows] = useState<Set<string>>(
+    new Set()
+  );
 
   const toggleRow = (id: string) => {
     setActiveId((prev) => (prev === id ? null : id));
   };
 
+  // Independent scroll reveal for every service row.
+  useEffect(() => {
+    const rows = document.querySelectorAll<HTMLElement>(
+      "[data-service-row]"
+    );
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setVisibleRows((previous) => {
+          const next = new Set(previous);
+
+          entries.forEach((entry) => {
+            const id = (entry.target as HTMLElement).dataset.serviceId;
+
+            if (!id) return;
+
+            if (entry.isIntersecting) {
+              next.add(id);
+            } else {
+              next.delete(id);
+            }
+          });
+
+          return next;
+        });
+      },
+      {
+        threshold: 0.08,
+        rootMargin: "0px 0px -8% 0px",
+      }
+    );
+
+    rows.forEach((row) => observer.observe(row));
+
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <section
       id="service"
-      className="nav-section bg-[#050505] text-white pt-6 md:pt-10 pb-16 md:pb-24 px-4 sm:px-6 md:px-[4.5vw] lg:px-[5.5vw] flex flex-col relative overflow-hidden"
+      className="nav-section relative min-h-screen w-full overflow-hidden bg-[#050505] text-white flex flex-col justify-center py-20 md:py-24"
     >
-      <div className="max-w-7xl mx-auto w-full">
-        {/* Section Heading - Compact spacing, Aligned to Upper-Right */}
-        <ScrollReveal direction="left" className="flex flex-col items-end justify-end w-full pb-5 md:pb-6 text-right">
-          <span className="text-[10px] md:text-[11px] uppercase tracking-[0.32em] text-gray-400 block mb-2 font-mono">
-            EXPERTISE & SERVICES
+      {/* SECTION HEADING */}
+      <div className="w-full px-6 sm:px-10 md:px-[7.5vw] mb-10 md:mb-12">
+        <div className="flex w-full flex-col items-end text-right">
+          <span className="mb-3 font-mono text-[10px] md:text-[12px] uppercase tracking-[0.35em] text-gray-400">
+            Expertise & Services
           </span>
-          <h2 className="text-[clamp(2.25rem,5vw,4.5rem)] font-black tracking-tight drop-shadow-2xl leading-[0.95] text-right uppercase">
-            <span className="block text-transparent bg-clip-text bg-gradient-to-b from-[#f8fafc] via-[#cbd5e1] to-[#64748b]">
-              WHAT I
+
+          <h2 className="text-right font-black uppercase tracking-[-0.065em] leading-[0.86]">
+            <span className="block text-[clamp(3.5rem,8vw,8rem)] text-transparent bg-clip-text bg-gradient-to-b from-[#f8fafc] via-[#cbd5e1] to-[#64748b]">
+              What I
             </span>
-            <span className="block font-light italic text-slate-300 lowercase font-serif mt-0.5">
+
+            <span className="mt-1 block font-serif text-[clamp(3rem,7vw,7rem)] font-light italic lowercase tracking-[-0.055em] text-slate-300">
               can build
             </span>
           </h2>
-        </ScrollReveal>
+        </div>
+      </div>
 
-        {/* Services List with Subtle Dark-Gray Dividers */}
-        <div className="w-full border-t border-zinc-800">
-          {portfolioData.services.map((service, idx) => {
-            const isExpanded = activeId === service.id;
-            const isLit = isExpanded || hoveredId === service.id;
-            const isEven = idx % 2 === 0;
+      {/* FULL-WIDTH SERVICES LIST */}
+      <div className="w-full border-t border-white/[0.18]">
+        {portfolioData.services.map((service) => {
+          const isExpanded = activeId === service.id;
+          const isLit =
+            isExpanded || hoveredId === service.id;
+          const isVisible = visibleRows.has(service.id);
 
-            return (
-              <ScrollReveal
-                key={service.id}
-                direction={isEven ? "left" : "right"}
-                delay={idx * 60}
-                className="w-full"
+          return (
+            <div
+              key={service.id}
+              data-service-row
+              data-service-id={service.id}
+              className={`w-full transform-gpu transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isVisible
+                  ? "opacity-100 translate-y-0"
+                  : "opacity-0 translate-y-16"
+              }`}
+            >
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={isExpanded}
+                onClick={() => toggleRow(service.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toggleRow(service.id);
+                  }
+                }}
+                onMouseEnter={() => setHoveredId(service.id)}
+                onMouseLeave={() => setHoveredId(null)}
+                className={`group relative w-full cursor-pointer border-b border-white/[0.18] outline-none transition-all duration-500 ease-out focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-white ${
+                  isLit
+                    ? "bg-white/[0.075] shadow-[inset_4px_0_0_0_rgba(255,255,255,0.7)]"
+                    : "bg-transparent hover:bg-white/[0.045] hover:border-white/30"
+                }`}
               >
-                <div
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={isExpanded}
-                  className={`w-full border-b border-zinc-800 cursor-pointer transition-colors duration-300 ease-out outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent)] ${
-                    isLit
-                      ? "bg-[var(--surface-lit)] text-[var(--surface-lit-ink)]"
-                      : "bg-transparent text-white"
-                  }`}
-                  onClick={() => toggleRow(service.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      toggleRow(service.id);
-                    }
-                  }}
-                  onMouseEnter={() => setHoveredId(service.id)}
-                  onMouseLeave={() => setHoveredId(null)}
-                >
-                  {/* Row Header: Compact Height, Vertically Centered Number, Title & Arrow */}
-                  <div className="w-full flex items-center justify-between min-h-[68px] sm:min-h-[80px] md:min-h-[88px] lg:min-h-[96px] py-4 sm:py-5 md:py-6 px-3 sm:px-5 md:px-7 gap-3 sm:gap-5 md:gap-8">
-                    <div className="flex items-center gap-3 sm:gap-5 md:gap-7 min-w-0 flex-1">
-                      {/* Consistent Narrow Column for Service Number */}
-                      <span
-                        className={`text-[12px] sm:text-[13px] md:text-[15px] font-mono font-bold shrink-0 transition-colors duration-300 w-7 sm:w-9 md:w-11 text-left ${
-                          isLit
-                            ? "text-[var(--surface-lit-ink)] opacity-75"
-                            : "text-[var(--accent)] opacity-85"
-                        }`}
-                      >
-                        {service.id}
-                      </span>
+                {/* ROW HEADER */}
+                <div className="flex min-h-[105px] w-full items-center justify-between gap-5 px-6 py-7 sm:px-10 md:min-h-[135px] md:px-[4.5vw] lg:py-9">
+                  <div className="flex min-w-0 flex-1 items-center gap-6 md:gap-10 lg:gap-14">
+                    <span
+                      className={`w-10 shrink-0 font-mono text-base font-semibold tabular-nums transition-colors duration-300 md:w-16 md:text-2xl ${
+                        isLit ? "text-white" : "text-gray-400"
+                      }`}
+                    >
+                      {service.id}
+                    </span>
 
-                      {/* Service Title: Refined Typography (Desktop ~21-25px, Tablet ~18-21px, Mobile ~15-18px) */}
-                      <h3
-                        className={`text-[clamp(1rem,1.4vw+0.25rem,1.45rem)] font-[750] uppercase tracking-tight leading-[1.3] transition-colors duration-300 flex-1 min-w-0 break-words ${
-                          isLit ? "text-[var(--surface-lit-ink)]" : "text-white"
-                        }`}
-                      >
-                        {service.title}
-                      </h3>
-                    </div>
-
-                    {/* Far-Right Aligned Diagonal Arrow */}
-                    <div className="shrink-0 flex items-center justify-center pl-2">
-                      <svg
-                        className={`w-5 h-5 sm:w-5.5 sm:h-5.5 md:w-6 md:h-6 transition-transform duration-300 ${
-                          isLit
-                            ? "text-[var(--surface-lit-ink)]"
-                            : "text-[var(--accent)]"
-                        } ${isExpanded ? "rotate-90 translate-y-0.5" : "rotate-0"}`}
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                        strokeWidth={2}
-                        aria-hidden="true"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          d="M7 17L17 7M17 7H7M17 7V17"
-                        />
-                      </svg>
-                    </div>
+                    <h3
+                      className={`min-w-0 text-[clamp(1.05rem,2.1vw,2rem)] font-extrabold uppercase leading-tight tracking-[-0.035em] transition-all duration-500 ${
+                        isLit
+                          ? "text-white translate-x-2"
+                          : "text-gray-100 group-hover:text-white group-hover:translate-x-2"
+                      }`}
+                    >
+                      {service.title}
+                    </h3>
                   </div>
 
-                  {/* Expandable Accordion Body */}
-                  <div
-                    className={`overflow-hidden transition-all duration-400 ease-in-out w-full ${
-                      isExpanded
-                        ? "max-h-[500px] opacity-100 pb-5 sm:pb-6"
-                        : "max-h-0 opacity-0"
-                    }`}
-                  >
-                    <div className="pl-10 sm:pl-14 md:pl-18 pr-3 sm:pr-5 md:pr-7 pt-1 flex flex-col lg:flex-row gap-4 sm:gap-6 lg:gap-10 justify-between items-start">
-                      {/* Concise Description */}
+                  {/* ARROW: DOWN-RIGHT → UP-RIGHT */}
+                  <div className="flex shrink-0 items-center justify-center">
+                    <svg
+                      className={`h-7 w-7 md:h-9 md:w-9 transition-transform duration-500 ease-in-out ${
+                        isExpanded
+                          ? "-rotate-90 text-white"
+                          : "rotate-0 text-gray-300 group-hover:text-white"
+                      }`}
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      aria-hidden="true"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M7 7L17 17M7 17H17V7"
+                      />
+                    </svg>
+                  </div>
+                </div>
+
+                {/* EXPANDABLE CONTENT */}
+                <div
+                  className={`grid transition-all duration-500 ease-in-out ${
+                    isExpanded
+                      ? "grid-rows-[1fr] opacity-100"
+                      : "grid-rows-[0fr] opacity-0"
+                  }`}
+                >
+                  <div className="overflow-hidden">
+                    <div className="flex flex-col justify-between gap-7 px-6 pb-9 sm:px-10 md:flex-row md:items-start md:gap-12 md:px-[calc(4.5vw+4rem)] md:pb-12 lg:pl-[calc(4.5vw+6.5rem)]">
+                      {/* DESCRIPTION */}
                       <div className="max-w-2xl">
-                        <p
-                          className={`text-xs sm:text-sm md:text-[15px] leading-relaxed font-light transition-colors duration-300 ${
-                            isLit
-                              ? "text-[var(--surface-lit-ink-soft)]"
-                              : "text-gray-300"
-                          }`}
-                        >
+                        <p className="text-sm font-light leading-[1.9] text-gray-300 md:text-base lg:text-lg">
                           {service.description}
                         </p>
                       </div>
 
-                      {/* Capabilities Badges & Project Link */}
-                      <div className="flex flex-col gap-3 shrink-0 lg:max-w-md">
-                        <div className="flex flex-wrap gap-1.5 sm:gap-2">
-                          {service.capabilities.map((cap, capIdx) => (
-                            <span
-                              key={capIdx}
-                              className={`text-[11px] sm:text-xs px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full font-mono transition-colors duration-300 ${
-                                isLit
-                                  ? "bg-black/10 text-[var(--surface-lit-ink)] border border-black/15"
-                                  : "bg-white/[0.06] text-gray-300 border border-white/10"
-                              }`}
-                            >
-                              {cap}
-                            </span>
-                          ))}
+                      {/* CAPABILITIES */}
+                      <div className="flex max-w-xl shrink-0 flex-col gap-5">
+                        <div className="flex flex-wrap gap-2">
+                          {service.capabilities.map(
+                            (capability, capIdx) => (
+                              <span
+                                key={capIdx}
+                                className="rounded-full border border-white/15 bg-white/[0.04] px-3 py-1.5 font-mono text-[11px] text-gray-300 transition-colors duration-300 hover:border-white/30 hover:text-white md:text-xs"
+                              >
+                                {capability}
+                              </span>
+                            )
+                          )}
                         </div>
 
                         <a
                           href="#project"
                           onClick={(e) => e.stopPropagation()}
-                          className={`inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold uppercase tracking-wider px-3.5 sm:px-4 py-1.5 rounded-full w-max transition-all duration-300 outline-none focus-visible:ring-2 ${
-                            isLit
-                              ? "bg-[var(--surface-lit-ink)] text-[var(--surface-lit)] hover:opacity-90 focus-visible:ring-[var(--surface-lit-ink)]"
-                              : "bg-[var(--accent)] text-black hover:bg-[var(--accent-hover)] focus-visible:ring-white"
-                          }`}
+                          className="inline-flex w-fit items-center gap-3 rounded-full bg-white px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-black transition-all duration-300 hover:bg-gray-300"
                         >
-                          <span>Explore Related Work</span>
+                          Explore Related Work
                           <span aria-hidden="true">↗</span>
                         </a>
                       </div>
                     </div>
                   </div>
                 </div>
-              </ScrollReveal>
-            );
-          })}
-        </div>
+              </div>
+            </div>
+          );
+        })}
       </div>
+
+      <div className="h-8 md:h-12" />
     </section>
   );
 }

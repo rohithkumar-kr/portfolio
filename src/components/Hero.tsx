@@ -19,6 +19,9 @@ export default function Hero() {
     };
   }, []);
 
+  // Change this only if your actual image filename is different.
+  const portraitSrc = "/rohit.jpg";
+
   return (
     <section
       id="home"
@@ -40,16 +43,16 @@ export default function Hero() {
         }}
       />
 
-      {/* Particle portrait — unchanged */}
+      {/* Animated particle portrait */}
       <div className="absolute inset-0 z-10 pointer-events-none flex items-center justify-center overflow-hidden">
         <PortraitParticles
-          src="/assets/hero_center.png"
+          src={portraitSrc}
           className="w-full h-full"
           onRevealComplete={() => setParticlesRevealed(true)}
         />
       </div>
 
-      {/* Hero content: moved down */}
+      {/* Hero content */}
       <div className="relative z-20 w-full max-w-5xl mx-auto px-4 sm:px-6 flex-1 flex flex-col items-center justify-center text-center pointer-events-none mt-20 sm:mt-24 md:mt-[270px]">
         <div className="w-full flex flex-col items-center justify-center">
           <h1
@@ -184,7 +187,7 @@ export default function Hero() {
                 : "opacity-0 translate-y-4"
             }`}
           >
-            {/* Circular arrow */}
+            {/* About */}
             <a
               href="#about"
               aria-label="Scroll to About section"
@@ -225,7 +228,7 @@ export default function Hero() {
         </div>
       </div>
 
-      {/* Bottom scroll indicator — unchanged */}
+      {/* Bottom scroll indicator */}
       <div
         style={{
           transitionDelay: mounted ? "780ms" : "0ms",

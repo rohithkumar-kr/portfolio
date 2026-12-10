@@ -1,13 +1,19 @@
+
 "use client";
 
 import React, { useRef, useEffect, useState } from "react";
 
-export type RevealDirection = "up" | "down" | "left" | "right" | "none";
+export type RevealDirection =
+  | "up"
+  | "down"
+  | "left"
+  | "right"
+  | "none";
 
 interface ScrollRevealProps {
   children: React.ReactNode;
   className?: string;
-  delay?: number; // Delay in ms before animating
+  delay?: number;
   threshold?: number;
   direction?: RevealDirection;
   as?: React.ElementType;
@@ -25,35 +31,21 @@ export default function ScrollReveal({
   const domRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    // Check if user prefers reduced motion
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-    if (prefersReducedMotion) {
-      setRevealed(true);
-      return;
-    }
-
     const currentEl = domRef.current;
-    if (!currentEl) {
+
+    if (!currentEl) return;
+
+    // Respect reduced-motion preferences.
+    const mediaQuery = window.matchMedia(
+      "(prefers-reduced-motion: reduce)"
+    );
+
+    if (mediaQuery.matches) {
       setRevealed(true);
       return;
     }
 
-    // If element is already in viewport on mount (e.g. hash navigation or page refresh), reveal promptly
-    const checkInViewport = () => {
-      if (!currentEl) return false;
-      const rect = currentEl.getBoundingClientRect();
-      return rect.top < window.innerHeight - 15 && rect.bottom > 15;
-    };
-
-    if (checkInViewport()) {
-      setRevealed(true);
-      return;
-    }
-
-    // Safety fallback: if IntersectionObserver is not supported, reveal immediately
+    // Fallback for browsers without IntersectionObserver.
     if (typeof IntersectionObserver === "undefined") {
       setRevealed(true);
       return;
@@ -62,10 +54,9 @@ export default function ScrollReveal({
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            setRevealed(true);
-            observer.unobserve(entry.target);
-          }
+          // Reveal when entering the viewport.
+          // Hide when leaving the viewport.
+          setRevealed(entry.isIntersecting);
         });
       },
       {
@@ -74,35 +65,18 @@ export default function ScrollReveal({
       }
     );
 
+    // Keep observing permanently so animations replay
+    // on both downward and upward scrolling.
     observer.observe(currentEl);
 
-    // Hash navigation listener to ensure scrolled targets always reveal
-    const handleHashChange = () => {
-      if (checkInViewport()) {
-        setRevealed(true);
-      }
-    };
-    window.addEventListener("hashchange", handleHashChange);
-
-    // Timeout safety fallback so content is never stuck invisible
-    const safetyTimer = setTimeout(() => {
-      setRevealed(true);
-    }, 2800);
-
     return () => {
-      clearTimeout(safetyTimer);
-      window.removeEventListener("hashchange", handleHashChange);
-      if (currentEl) {
-        observer.unobserve(currentEl);
-      }
       observer.disconnect();
     };
   }, [threshold]);
 
-  // Responsive translation classes:
-  // Desktop: ~32-36px offset
-  // Mobile: ~18-20px offset
+  // Responsive translation classes.
   let transformClass = "";
+
   if (direction === "up") {
     transformClass = revealed
       ? "translate-y-0"
@@ -124,11 +98,17 @@ export default function ScrollReveal({
   return (
     <Component
       ref={domRef}
-      className={`transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-        revealed ? "opacity-100" : "opacity-0"
-      } ${transformClass} ${className}`}
+      className={`
+        transform-gpu
+        transition-all
+        duration-1000
+        ease-[cubic-bezier(0.22,1,0.36,1)]
+        ${revealed ? "opacity-100" : "opacity-0"}
+        ${transformClass}
+        ${className}
+      `}
       style={{
-        transitionDelay: delay ? `${delay}ms` : undefined,
+        transitionDelay: revealed ? `${delay}ms` : "0ms",
         willChange: revealed ? "auto" : "opacity, transform",
       }}
     >

@@ -2,71 +2,129 @@
 
 import React, { useRef, useEffect, useState } from "react";
 
-/**
- * HIGH-PERFORMANCE PORTRAIT PARTICLES (Phase 1.4 Enhanced Scale)
- *
- * Performance Architecture:
- * 1. Single sample: Source image is processed once into normalized particle templates.
- * 2. Dominant visual scale: Increased proportional dimensions by 35-50% with vertical bust placement.
- * 3. Zero per-frame allocations: No string templates, no array/object creation in the render loop.
- * 4. Batch drawing: Grouped by color bucket with path batching for near-zero draw calls.
- * 5. Fast spatial check: Squared-distance mouse test avoids Math.sqrt on non-interacting particles.
- * 6. Lifecycle awareness: Automatic pause when hero is off-screen or tab is hidden.
- * 7. DPR capped at 1.5 to prevent high-DPI fill rate bottlenecks.
- */
+// --------------------------------------------------
+// CONFIGURATION
+// --------------------------------------------------
+
+const CONFIG = {
+  // Crop (fractions of the photo). cropY1 controls how far down the body goes.
+  // 0.62 = chest, 0.72 = jacket buttons (default), 0.80 = more of the jacket.
+  cropX0: 0.1,
+  cropX1: 0.9,
+  cropY0: 0.02,
+  cropY1: 0.72,
+
+  // Sampling density (more dots = clearer image)
+  offscreenW: 420,
+  stepDesktop: 2,
+  stepMobile: 3,
+
+  // Background removal (mode is auto-detected from the top edge of the photo)
+  bgWhiteMin: 205,
+  bgChroma: 45,
+  bgBlackMax: 35,
+
+  // Tone / clarity
+  gamma: 0.74, // balanced mid-tones for clearer facial and clothing detail
+  floor: 0.07, // minimum brightness so dark suit/hair still show
+  fineRadius: 2, // fine detail (eyes, brows, lips, collar edges)
+  fineAmount: 0.9,
+  coarseRadius: 9, // shape/volume (cheeks, lapels, shoulders)
+  coarseAmount: 0.48,
+  faceBoost: 1.2,
+
+  // Dot size as a fraction of dot spacing (bigger range = crisper picture)
+  dotMin: 0.13,
+  dotMax: 0.52,
+
+  // Fit: the figure runs slightly past the bottom of the hero and fades out,
+  // so the body never looks cut off.
+  topPad: 0.07, // fraction of hero height left above the head
+  fitHeight: 1.06, // 1 = figure ends exactly at hero bottom
+  bottomFadeStart: 0.86, // fade starts at this fraction of hero height
+  bottomFadeEnd: 1.0,
+
+  // Entrance animation
+  entryDuration: 1.8,
+  entryMaxDelay: 0.9,
+
+  // Scroll animation
+  scrollRange: 0.8,
+  disperseMin: 180,
+  disperseMax: 700,
+
+  // Mouse interaction
+  mouseRadius: 110,
+  mousePush: 26,
+
+  // Ambient particles
+  fieldDesktop: 75,
+  fieldTablet: 45,
+  fieldMobile: 20,
+};
+
+// 6 grey levels, brightest to dimmest
+const COLORS = ["#ffffff", "#ececec", "#cfcfcf", "#a8a8a8", "#7e7e7e", "#585858"];
+const ALPHAS = [1, 1, 1, 0.95, 0.9, 0.85];
+const BUCKETS = COLORS.length;
+
+const TWO_PI = Math.PI * 2;
+
+// --------------------------------------------------
+// TYPES
+// --------------------------------------------------
 
 interface RawParticle {
-  // Normalized 0..1 coordinates relative to portrait frame
   nx: number;
   ny: number;
-  baseAlpha: number;
-  size: number;
-  colorIdx: number; // 0: highlight, 1: silver, 2: slate, 3: dark slate
+  radius: number; // fraction of spacing (px for field particles)
+  colorIdx: number;
   isField: boolean;
-  driftSpeed: number;
-  driftRadius: number;
+  speed: number;
+  drift: number;
   phase: number;
 }
 
-interface ActiveParticle {
+interface Particle {
   homeX: number;
   homeY: number;
   x: number;
   y: number;
   originX: number;
   originY: number;
-  size: number;
-  baseAlpha: number;
-  currentAlpha: number;
-  colorIdx: number;
-  isField: boolean;
-  driftSpeed: number;
-  driftRadius: number;
+  dispX: number;
+  dispY: number;
+  radius: number;
+  delay: number;
+  speed: number;
+  drift: number;
   phase: number;
 }
 
-// 4 curated color buckets (Hex strings for canvas engine without per-frame string allocation)
-const PALETTE_COLORS = [
-  "#ffffff", // 0: Pure bright bone/white
-  "#e2e8f0", // 1: Silver mid-tone
-  "#94a3b8", // 2: Slate contour
-  "#64748b", // 3: Medium slate shadow (keeps body filled and connected)
-];
-
-interface PortraitParticlesProps {
+interface Props {
   src?: string;
   className?: string;
   onRevealComplete?: () => void;
 }
 
+// --------------------------------------------------
+// COMPONENT
+// --------------------------------------------------
+
 export default function PortraitParticles({
-  src = "/assets/hero_center.png",
+  src = "/rohit.jpg",
   className = "",
   onRevealComplete,
-}: PortraitParticlesProps) {
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const callbackRef = useRef(onRevealComplete);
+
   const [imageError, setImageError] = useState(false);
+
+  useEffect(() => {
+    callbackRef.current = onRevealComplete;
+  }, [onRevealComplete]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -76,407 +134,695 @@ export default function PortraitParticles({
     const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return;
 
-    let animationFrameId: number = 0;
-    let isDestroyed = false;
-    let isVisible = true;
-    let isTabVisible = true;
-    let startTime = performance.now();
-    let hasNotifiedReveal = false;
+    let destroyed = false;
+    let visible = true;
+    let tabVisible = true;
 
-    // Cached dimensions to avoid getBoundingClientRect() in the hot render loop
+    let animationFrame = 0;
+    let resizeTimer: ReturnType<typeof setTimeout>;
+
     let canvasW = 0;
     let canvasH = 0;
 
-    // Mouse state
+    let imageRatio = 0.85;
+    let imageHeight = 1;
+    let sampleStep = 2;
+
+    let startTime = performance.now();
+    let entryDone = false;
+    let revealCalled = false;
+    let cleared = false;
+
+    let scrollSmooth = 0;
+
     const mouse = { x: -9999, y: -9999, active: false };
 
-    // Normalized particle templates (calculated once on image load)
-    let rawTemplates: RawParticle[] = [];
-    // Active particles with pixel coordinates
-    let particles: ActiveParticle[] = [];
+    let templates: RawParticle[] = [];
+    let particles: Particle[] = [];
 
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const bucketStart: number[] = new Array(BUCKETS).fill(-1);
+    const bucketEnd: number[] = new Array(BUCKETS).fill(0);
 
-    // Sample source image ONCE into normalized templates
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.src = src;
+    const prefersReducedMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)"
+    ).matches;
 
-    img.onerror = () => {
-      console.warn("Portrait source asset could not be loaded:", src);
-      setImageError(true);
-    };
+    // --------------------------------------------------
+    // LOAD IMAGE
+    // --------------------------------------------------
 
-    img.onload = () => {
-      if (isDestroyed) return;
-      sampleImageToTemplates(img);
-      updateCanvasDimensions();
+    const image = new Image();
+
+    image.onload = () => {
+      if (destroyed) return;
+      setImageError(false);
+      createParticles(image);
+      resizeCanvas();
       projectParticles();
-      startLoop();
+      startTime = performance.now();
+      startAnimation();
     };
 
-    const sampleImageToTemplates = (image: HTMLImageElement) => {
-      const natW = image.naturalWidth || 400;
-      const natH = image.naturalHeight || 500;
+    image.onerror = () => {
+      if (!destroyed) setImageError(true);
+      console.error("Unable to load portrait:", src);
+    };
 
-      // Sample on an offscreen canvas sized to capture high-fidelity contours
-      const offscreenW = 200;
-      const offscreenH = Math.round(offscreenW * (natH / natW));
+    image.src = src;
 
-      const offCanvas = document.createElement("canvas");
-      offCanvas.width = offscreenW;
-      offCanvas.height = offscreenH;
-      const offCtx = offCanvas.getContext("2d", { willReadFrequently: true });
+    // --------------------------------------------------
+    // HELPERS
+    // --------------------------------------------------
+
+    const smoothstep = (e0: number, e1: number, v: number) => {
+      const t = Math.max(0, Math.min(1, (v - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+
+    // --------------------------------------------------
+    // CREATE PARTICLE TEMPLATES FROM THE IMAGE
+    // --------------------------------------------------
+
+    function createParticles(img: HTMLImageElement) {
+      const originalW = img.naturalWidth;
+      const originalH = img.naturalHeight;
+      if (!originalW || !originalH) return;
+
+      const sx = originalW * CONFIG.cropX0;
+      const sy = originalH * CONFIG.cropY0;
+      const sw = originalW * (CONFIG.cropX1 - CONFIG.cropX0);
+      const sh = originalH * (CONFIG.cropY1 - CONFIG.cropY0);
+
+      imageRatio = sw / sh;
+
+      const w = CONFIG.offscreenW;
+      const h = Math.round(w * (sh / sw));
+      imageHeight = h;
+
+      const offscreen = document.createElement("canvas");
+      offscreen.width = w;
+      offscreen.height = h;
+
+      const offCtx = offscreen.getContext("2d", { willReadFrequently: true });
       if (!offCtx) return;
 
-      offCtx.drawImage(image, 0, 0, offscreenW, offscreenH);
-      const imgData = offCtx.getImageData(0, 0, offscreenW, offscreenH).data;
+      offCtx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
 
-      rawTemplates = [];
+      const pixels = offCtx.getImageData(0, 0, w, h).data;
+      const total = w * h;
 
-      const screenW = typeof window !== "undefined" ? window.innerWidth : 1200;
-      const isMobile = screenW < 640;
-      const isTablet = screenW >= 640 && screenW < 1024;
-      const step = isMobile ? 3 : 2;
+      // --------------------------------------------------
+      // BACKGROUND MODE (detected from the top edge only, so a dark suit
+      // touching the bottom of the crop is never mistaken for background)
+      // --------------------------------------------------
 
-      // 1. Core Silhouette Particles across head, shoulders, and chest
-      // Staggered hexagonal sampling ensures uniform, continuous distribution without linear gaps
-      for (let y = 0; y < offscreenH; y += step) {
-        const xOffset = Math.floor(y / step) % 2 === 1 ? 1 : 0;
-        for (let x = xOffset; x < offscreenW; x += step) {
-          const idx = (y * offscreenW + x) * 4;
-          const a = imgData[idx + 3] / 255;
-          if (a < 0.20) continue; // Outside silhouette boundary
+      let whiteTop = 0;
+      let darkTop = 0;
+      let clearTop = 0;
 
-          const r = imgData[idx];
-          const g = imgData[idx + 1];
-          const b = imgData[idx + 2];
-          const brightness = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      for (let x = 0; x < w; x++) {
+        const i = x * 4;
+        const r = pixels[i];
+        const g = pixels[i + 1];
+        const b = pixels[i + 2];
+        const a = pixels[i + 3];
+        const mn = Math.min(r, g, b);
+        const mx = Math.max(r, g, b);
+        if (a < 50) clearTop++;
+        else if (mn >= CONFIG.bgWhiteMin && mx - mn <= CONFIG.bgChroma) whiteTop++;
+        else if (mx <= CONFIG.bgBlackMax && mx - mn <= CONFIG.bgChroma) darkTop++;
+      }
 
-          // Normalized coords 0..1 inside the portrait bounding box
-          const nx = x / offscreenW;
-          const ny = y / offscreenH;
+      type BgMode = "white" | "dark" | "clear";
+      let mode: BgMode = "white";
+      if (clearTop > w * 0.5) mode = "clear";
+      else if (darkTop > whiteTop && darkTop > w * 0.5) mode = "dark";
 
-          // Natural lower-torso gradual dissolution into the dark background
-          if (ny > 0.82) {
-            const fadeChance = Math.max(0.06, 1 - (ny - 0.82) / 0.18);
-            if (Math.random() > fadeChance) continue;
+      const isBackgroundLike = (p: number) => {
+        const i = p * 4;
+        const r = pixels[i];
+        const g = pixels[i + 1];
+        const b = pixels[i + 2];
+        const a = pixels[i + 3];
+        if (a < 50) return true;
+        if (mode === "clear") return false;
+        const mn = Math.min(r, g, b);
+        const mx = Math.max(r, g, b);
+        if (mode === "white") {
+          return mn >= CONFIG.bgWhiteMin && mx - mn <= CONFIG.bgChroma;
+        }
+        return mx <= CONFIG.bgBlackMax && mx - mn <= CONFIG.bgChroma;
+      };
+
+      const background = new Uint8Array(total);
+      const stack = new Int32Array(total);
+      let stackIndex = 0;
+
+      const push = (p: number) => {
+        if (background[p]) return;
+        background[p] = 1;
+        stack[stackIndex++] = p;
+      };
+
+      // Already-transparent pixels
+      for (let p = 0; p < total; p++) {
+        if (pixels[p * 4 + 3] < 50) background[p] = 1;
+      }
+
+      // Seed the flood fill from the image edges
+      if (mode === "white") {
+        for (let x = 0; x < w; x++) {
+          if (isBackgroundLike(x)) push(x);
+          const bottom = (h - 1) * w + x;
+          if (isBackgroundLike(bottom)) push(bottom);
+        }
+        for (let y = 0; y < h; y++) {
+          const left = y * w;
+          const right = y * w + w - 1;
+          if (isBackgroundLike(left)) push(left);
+          if (isBackgroundLike(right)) push(right);
+        }
+      } else if (mode === "dark") {
+        // Dark backdrop: only seed from the top and the upper sides
+        for (let x = 0; x < w; x++) {
+          if (isBackgroundLike(x)) push(x);
+        }
+        for (let y = 0; y < Math.floor(h * 0.3); y++) {
+          const left = y * w;
+          const right = y * w + w - 1;
+          if (isBackgroundLike(left)) push(left);
+          if (isBackgroundLike(right)) push(right);
+        }
+      }
+
+      while (stackIndex > 0) {
+        const p = stack[--stackIndex];
+        const x = p % w;
+        const y = Math.floor(p / w);
+
+        if (x > 0 && !background[p - 1] && isBackgroundLike(p - 1)) push(p - 1);
+        if (x < w - 1 && !background[p + 1] && isBackgroundLike(p + 1)) push(p + 1);
+        if (y > 0 && !background[p - w] && isBackgroundLike(p - w)) push(p - w);
+        if (y < h - 1 && !background[p + w] && isBackgroundLike(p + w)) push(p + w);
+      }
+
+      // --------------------------------------------------
+      // LUMINANCE + AUTO LEVELS
+      // --------------------------------------------------
+
+      const luminance = new Float32Array(total);
+      const histogram = new Uint32Array(256);
+      let subjectCount = 0;
+
+      for (let p = 0; p < total; p++) {
+        if (background[p]) {
+          luminance[p] = 0.03;
+          continue;
+        }
+        const i = p * 4;
+        const L =
+          (0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2]) / 255;
+        luminance[p] = L;
+        histogram[Math.min(255, Math.floor(L * 255))]++;
+        subjectCount++;
+      }
+
+      let low = 0;
+      let high = 1;
+
+      if (subjectCount > 0) {
+        const lowTarget = subjectCount * 0.02;
+        const highTarget = subjectCount * 0.98;
+        let acc = 0;
+        let lowFound = false;
+
+        for (let i = 0; i < 256; i++) {
+          acc += histogram[i];
+          if (!lowFound && acc >= lowTarget) {
+            low = i / 255;
+            lowFound = true;
+          }
+          if (acc >= highTarget) {
+            high = i / 255;
+            break;
+          }
+        }
+        if (high - low < 0.2) {
+          low = 0;
+          high = 1;
+        }
+      }
+
+      const range = Math.max(0.01, high - low);
+
+      // --------------------------------------------------
+      // TWO-SCALE LOCAL CONTRAST (integral image box blur)
+      // --------------------------------------------------
+
+      const W1 = w + 1;
+      const integral = new Float64Array(W1 * (h + 1));
+
+      for (let y = 0; y < h; y++) {
+        let rowSum = 0;
+        for (let x = 0; x < w; x++) {
+          rowSum += luminance[y * w + x];
+          integral[(y + 1) * W1 + x + 1] = integral[y * W1 + x + 1] + rowSum;
+        }
+      }
+
+      const blurAt = (x: number, y: number, R: number) => {
+        const x0 = Math.max(0, x - R);
+        const x1 = Math.min(w - 1, x + R);
+        const y0 = Math.max(0, y - R);
+        const y1 = Math.min(h - 1, y + R);
+        const sum =
+          integral[(y1 + 1) * W1 + x1 + 1] -
+          integral[y0 * W1 + x1 + 1] -
+          integral[(y1 + 1) * W1 + x0] +
+          integral[y0 * W1 + x0];
+        return sum / ((x1 - x0 + 1) * (y1 - y0 + 1));
+      };
+
+      // --------------------------------------------------
+      // SAMPLE INTO DOTS
+      // --------------------------------------------------
+
+      const mobile = window.innerWidth < 640;
+      const tablet = window.innerWidth >= 640 && window.innerWidth < 1024;
+
+      sampleStep = mobile ? CONFIG.stepMobile : CONFIG.stepDesktop;
+      templates = [];
+
+      for (let y = 0; y < h; y += sampleStep) {
+        const offset = Math.floor(y / sampleStep) % 2 ? 1 : 0;
+
+        for (let x = offset; x < w; x += sampleStep) {
+          const p = y * w + x;
+          if (background[p]) continue;
+
+          const nx = x / w;
+          const ny = y / h;
+
+          // Remove bright halo pixels hugging the cut-out edge
+          if (mode === "white" && luminance[p] > 0.6) {
+            const nearBackground =
+              (x > 0 && background[p - 1]) ||
+              (x < w - 1 && background[p + 1]) ||
+              (y > 0 && background[p - w]) ||
+              (y < h - 1 && background[p + w]);
+            if (nearBackground) continue;
           }
 
-          // Region identification
-          const isFace = ny < 0.42 && Math.abs(nx - 0.5) < 0.28;
+          // Tone mapping
+          const normalized = (luminance[p] - low) / range;
+          const fine = (blurAt(x, y, CONFIG.fineRadius) - low) / range;
+          const coarse = (blurAt(x, y, CONFIG.coarseRadius) - low) / range;
 
-          let colorIdx = 2; // slate default
-          let pSize = isMobile ? 1.4 : 1.95;
+          let tone =
+            normalized +
+            CONFIG.fineAmount * (normalized - fine) +
+            CONFIG.coarseAmount * (normalized - coarse);
 
-          if (brightness > 0.40) {
-            colorIdx = 0; // pure bright bone/white
-            pSize = isMobile ? 1.7 : isFace ? 2.35 : 2.15;
-          } else if (brightness > 0.24) {
-            colorIdx = 1; // silver mid-tone
-            pSize = isMobile ? 1.55 : 2.05;
-          } else if (brightness > 0.13) {
-            colorIdx = 2; // slate contour
-            pSize = isMobile ? 1.4 : 1.9;
-          } else {
-            colorIdx = 3; // visible medium slate shadow (fills torso & hair with no empty gaps)
-            pSize = isMobile ? 1.3 : 1.75;
+          tone = Math.max(0, Math.min(1, tone));
+          tone = Math.pow(tone, CONFIG.gamma);
+          tone = CONFIG.floor + (1 - CONFIG.floor) * tone;
+
+          const isFace = ny < 0.46 && Math.abs(nx - 0.5) < 0.26;
+          if (isFace) {
+            tone = Math.min(
+              1,
+              tone * (1 + (CONFIG.faceBoost - 1) * smoothstep(0.15, 0.45, tone))
+            );
           }
 
-          const baseAlpha = isFace ? 0.95 : 0.85;
+          // Soft fade only at the left/right crop edges
+          let fade = 1;
+          const edge = Math.min(nx, 1 - nx);
+          if (edge < 0.04) fade *= edge / 0.04;
+          if (fade < 0.15) continue;
+          if (fade < 1 && Math.random() > Math.pow(fade, 0.6)) continue;
 
-          rawTemplates.push({
+          const radius = CONFIG.dotMin + (CONFIG.dotMax - CONFIG.dotMin) * tone;
+
+          const colorIdx =
+            tone > 0.8 ? 0 : tone > 0.62 ? 1 : tone > 0.46 ? 2 : tone > 0.3 ? 3 : tone > 0.16 ? 4 : 5;
+
+          templates.push({
             nx,
             ny,
-            baseAlpha,
-            size: pSize,
+            radius,
             colorIdx,
             isField: false,
-            driftSpeed: 0.25 + Math.random() * 0.3,
-            driftRadius: 0.3 + Math.random() * 0.45,
-            phase: Math.random() * Math.PI * 2,
+            speed: 0.2 + Math.random() * 0.2,
+            drift: 0.15 + Math.random() * 0.2,
+            phase: Math.random() * TWO_PI,
           });
         }
       }
 
-      // 2. Ambient Scattered Halo Field (restrained ambient particles)
-      const fieldCount = isMobile ? 25 : isTablet ? 45 : 60;
+      // --------------------------------------------------
+      // AMBIENT PARTICLES
+      // --------------------------------------------------
+
+      const fieldCount = mobile
+        ? CONFIG.fieldMobile
+        : tablet
+          ? CONFIG.fieldTablet
+          : CONFIG.fieldDesktop;
+
       for (let i = 0; i < fieldCount; i++) {
-        const angle = Math.random() * Math.PI * 2;
-        const rad = 0.32 + Math.pow(Math.random(), 1.5) * 0.75;
-        const nx = 0.5 + Math.cos(angle) * rad;
-        const ny = 0.45 + Math.sin(angle) * rad * 0.9;
-
-        if (nx < -0.15 || nx > 1.15 || ny < -0.12 || ny > 1.15) continue;
-
-        const distFromCenter = Math.hypot(nx - 0.5, ny - 0.45);
-        const alpha = Math.max(0.04, Math.min(0.22, (1 - distFromCenter / 1.1) * 0.24));
-
-        const colorIdx = Math.random() > 0.6 ? 1 : Math.random() < 0.3 ? 3 : 2;
-
-        rawTemplates.push({
-          nx,
-          ny,
-          baseAlpha: alpha,
-          size: Math.random() > 0.75 ? 1.3 : 1.0,
-          colorIdx,
+        templates.push({
+          nx: Math.random(),
+          ny: Math.random(),
+          radius: Math.random() > 0.7 ? 1.5 : Math.random() > 0.4 ? 1.1 : 0.8,
+          colorIdx: Math.random() > 0.5 ? 3 : 4,
           isField: true,
-          driftSpeed: 0.2 + Math.random() * 0.35,
-          driftRadius: 0.8 + Math.random() * 1.2,
-          phase: Math.random() * Math.PI * 2,
+          speed: 0.2 + Math.random() * 0.3,
+          drift: 0.8 + Math.random(),
+          phase: Math.random() * TWO_PI,
         });
       }
-    };
 
-    const updateCanvasDimensions = () => {
-      const rect = container.getBoundingClientRect();
-      const w = Math.floor(rect.width);
-      const h = Math.floor(rect.height);
-      if (w < 20 || h < 20) return;
+      templates.sort((a, b) => a.colorIdx - b.colorIdx);
+    }
 
-      canvasW = w;
-      canvasH = h;
+    // --------------------------------------------------
+    // CANVAS SIZING
+    // --------------------------------------------------
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
+    function resizeCanvas() {
+      const rect = container!.getBoundingClientRect();
 
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
+      canvasW = Math.floor(rect.width);
+      canvasH = Math.floor(rect.height);
 
-    const projectParticles = () => {
-      if (!rawTemplates.length || canvasW < 20 || canvasH < 20) return;
+      if (canvasW < 20 || canvasH < 20) return;
 
-      const isMobile = canvasW < 640;
-      const isTablet = canvasW >= 640 && canvasW < 1024;
-      const isShortScreen = canvasH < 680;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-      // Enlarged by 25-35% for noticeable prominence across head, shoulders, and chest
-      // Desktop: height up to 1020px; Tablet: up to 800px; Mobile: up to 580px
-      const maxH = canvasH * (isShortScreen ? 0.96 : 1.14);
-      let drawH = Math.max(
-        380,
-        Math.min(maxH, isMobile ? 580 : isTablet ? 800 : 1020)
-      );
+      canvas!.width = Math.floor(canvasW * dpr);
+      canvas!.height = Math.floor(canvasH * dpr);
+      canvas!.style.width = `${canvasW}px`;
+      canvas!.style.height = `${canvasH}px`;
 
-      // Exact aspect ratio matching 1122x1402 source asset (prevents any stretching or distortion)
-      const assetRatio = 0.8003;
-      let drawW = drawH * assetRatio;
-      const maxAllowedW = canvasW * (isMobile ? 0.98 : 0.92);
-      if (drawW > maxAllowedW) {
-        drawW = maxAllowedW;
-        drawH = drawW / assetRatio;
+      ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    // --------------------------------------------------
+    // PROJECT TEMPLATES ONTO THE CANVAS
+    // --------------------------------------------------
+
+    function projectParticles() {
+      if (!templates.length || canvasW < 20 || canvasH < 20) return;
+
+      const mobile = canvasW < 640;
+
+      // Fit the figure to the hero height so the body fills down to the bottom
+      const startY = Math.floor(canvasH * CONFIG.topPad);
+      let drawH = (canvasH - startY) * CONFIG.fitHeight;
+      let drawW = drawH * imageRatio;
+
+      const maxW = canvasW * (mobile ? 0.98 : 0.94);
+      if (drawW > maxW) {
+        drawW = maxW;
+        drawH = drawW / imageRatio;
       }
 
       const startX = Math.floor((canvasW - drawW) / 2);
 
-      // Positioning:
-      // The head sits in the upper-middle region of the hero (starting ~40-50px down on desktop)
-      // The shoulders and upper chest extend broadly behind the main heading
-      // The lower chest and torso extend toward the bottom and fade into the background
-      let startY = Math.floor(canvasH * (isShortScreen ? 0.02 : 0.04));
-      if (startY + drawH < canvasH * 0.92) {
-        startY = Math.floor(canvasH * 0.05);
-      }
-      if (startY + drawH > canvasH + 60) {
-        startY = Math.max(20, canvasH - drawH + 40);
-      }
+      const spacing = (drawH / imageHeight) * sampleStep;
+      const scale = Math.min(1.3, Math.max(0.5, canvasW / 1400));
 
-      particles = new Array(rawTemplates.length);
+      const centerX = canvasW / 2;
+      const centerY = canvasH * 0.45;
 
-      for (let i = 0; i < rawTemplates.length; i++) {
-        const t = rawTemplates[i];
-        const homeX = startX + t.nx * drawW;
-        const homeY = startY + t.ny * drawH;
+      const fadeFrom = canvasH * CONFIG.bottomFadeStart;
+      const fadeTo = canvasH * CONFIG.bottomFadeEnd;
 
-        // Dispersed origin for entrance
-        const angle = Math.random() * Math.PI * 2;
-        const disperseDist = (40 + Math.random() * 130) * (isMobile ? 0.4 : 1);
+      const list: Particle[] = [];
+      bucketStart.fill(-1);
+      bucketEnd.fill(0);
+
+      for (let i = 0; i < templates.length; i++) {
+        const t = templates[i];
+
+        const homeX = t.isField ? t.nx * canvasW : startX + t.nx * drawW;
+        const homeY = t.isField ? t.ny * canvasH : startY + t.ny * drawH;
+
+        // Bottom fade: figure's own lower edge + bottom of the hero
+        let fade = 1;
+        if (!t.isField) {
+          if (t.ny > 0.9) fade = Math.min(fade, Math.max(0, 1 - (t.ny - 0.9) / 0.1));
+          if (homeY > fadeFrom) {
+            fade = Math.min(fade, Math.max(0, (fadeTo - homeY) / (fadeTo - fadeFrom)));
+          }
+          if (fade < 0.12) continue;
+          if (fade < 1 && Math.random() > Math.pow(fade, 0.5)) continue;
+        }
+
+        // Entrance start: anywhere on the page
         const originX = prefersReducedMotion
           ? homeX
-          : homeX + Math.cos(angle) * disperseDist;
+          : -canvasW * 0.05 + Math.random() * canvasW * 1.1;
         const originY = prefersReducedMotion
           ? homeY
-          : homeY + Math.sin(angle) * disperseDist;
+          : -canvasH * 0.05 + Math.random() * canvasH * 1.1;
 
-        particles[i] = {
+        // Scroll dispersion
+        const angle =
+          Math.atan2(homeY - centerY, homeX - centerX) + (Math.random() - 0.5) * 1.4;
+        const distance =
+          (CONFIG.disperseMin +
+            Math.pow(Math.random(), 0.8) * (CONFIG.disperseMax - CONFIG.disperseMin)) *
+          scale;
+
+        const dispX = Math.cos(angle) * distance;
+        const dispY = Math.sin(angle) * distance - Math.random() * 120 * scale;
+
+        const index = list.length;
+
+        list.push({
           homeX,
           homeY,
-          x: originX,
-          y: originY,
+          x: entryDone ? homeX : originX,
+          y: entryDone ? homeY : originY,
           originX,
           originY,
-          size: t.size,
-          baseAlpha: t.baseAlpha,
-          currentAlpha: prefersReducedMotion ? t.baseAlpha : 0,
-          colorIdx: t.colorIdx,
-          isField: t.isField,
-          driftSpeed: t.driftSpeed,
-          driftRadius: t.driftRadius,
+          dispX,
+          dispY,
+          radius: t.isField ? t.radius : Math.max(0.5, t.radius * spacing * (0.55 + 0.45 * fade)),
+          delay: prefersReducedMotion ? 0 : Math.random() * CONFIG.entryMaxDelay,
+          speed: t.speed,
+          drift: t.drift,
           phase: t.phase,
-        };
+        });
+
+        const c = t.colorIdx;
+        if (bucketStart[c] === -1) bucketStart[c] = index;
+        bucketEnd[c] = index + 1;
       }
-    };
 
-    // Hot Render Loop: Fast, Zero Garbage, Batch Paths
-    const render = (time: number) => {
-      if (isDestroyed) return;
+      particles = list;
+    }
 
-      if (!isVisible || !isTabVisible) {
-        animationFrameId = requestAnimationFrame(render);
+    // --------------------------------------------------
+    // RENDER LOOP
+    // --------------------------------------------------
+
+    function render(time: number) {
+      if (destroyed) return;
+
+      if (!visible || !tabVisible) {
+        animationFrame = requestAnimationFrame(render);
         return;
       }
 
-      const elapsed = (time - startTime) * 0.001;
-      const progress = prefersReducedMotion
-        ? 1
-        : Math.min(1, Math.max(0, elapsed / 1.5));
-      const ease = 1 - Math.pow(1 - progress, 3);
+      const elapsed = (time - startTime) / 1000;
+      const entryTotal = CONFIG.entryMaxDelay + CONFIG.entryDuration;
+      const inEntry = !prefersReducedMotion && elapsed < entryTotal;
 
-      if (!hasNotifiedReveal && progress >= 0.95) {
-        hasNotifiedReveal = true;
-        if (onRevealComplete) onRevealComplete();
+      if (!inEntry) entryDone = true;
+
+      if (!revealCalled && elapsed >= entryTotal * 0.9) {
+        revealCalled = true;
+        callbackRef.current?.();
       }
 
-      ctx.clearRect(0, 0, canvasW, canvasH);
+      const scrollTarget = Math.min(
+        1,
+        Math.max(0, window.scrollY / (window.innerHeight * CONFIG.scrollRange))
+      );
+      scrollSmooth += (scrollTarget - scrollSmooth) * 0.12;
+      const sp = scrollSmooth;
 
-      const mouseInfluenceRadius = 75;
-      const radiusSq = mouseInfluenceRadius * mouseInfluenceRadius;
-      const maxMousePush = 15;
-      const hasActiveMouse = mouse.active;
+      const scrollFade = 1 - smoothstep(0.05, 0.95, sp);
+      const entranceFade = inEntry ? Math.min(1, elapsed * 2.5) : 1;
+      const globalFade = entranceFade * scrollFade;
 
-      // 4 color passes with batched rects and tailored depth alphas
-      const BUCKET_ALPHAS = [0.95, 0.88, 0.78, 0.65];
+      if (globalFade < 0.01 && entryDone) {
+        if (!cleared) {
+          ctx!.clearRect(0, 0, canvasW, canvasH);
+          cleared = true;
+        }
+        animationFrame = requestAnimationFrame(render);
+        return;
+      }
 
-      for (let c = 0; c < 4; c++) {
-        ctx.fillStyle = PALETTE_COLORS[c];
-        ctx.beginPath();
+      cleared = false;
+      ctx!.clearRect(0, 0, canvasW, canvasH);
 
-        for (let i = 0; i < particles.length; i++) {
+      const radiusSq = CONFIG.mouseRadius * CONFIG.mouseRadius;
+      const mouseActive = mouse.active && sp < 0.3;
+      const shrink = 1 - 0.55 * sp;
+
+      for (let c = 0; c < BUCKETS; c++) {
+        const from = bucketStart[c];
+        const to = bucketEnd[c];
+        if (from < 0 || to <= from) continue;
+
+        ctx!.fillStyle = COLORS[c];
+        ctx!.beginPath();
+
+        for (let i = from; i < to; i++) {
           const p = particles[i];
-          if (p.colorIdx !== c) continue;
 
-          if (progress < 1) {
-            p.x = p.originX + (p.homeX - p.originX) * ease;
-            p.y = p.originY + (p.homeY - p.originY) * ease;
-            p.currentAlpha = p.baseAlpha * ease;
+          let targetX = p.homeX + p.dispX * sp;
+          let targetY = p.homeY + p.dispY * sp;
+
+          if (!prefersReducedMotion) {
+            targetX += Math.sin(elapsed * p.speed + p.phase) * p.drift;
+            targetY += Math.cos(elapsed * p.speed * 0.8 + p.phase) * p.drift;
+          }
+
+          let radiusScale = shrink;
+
+          if (inEntry) {
+            const progress = Math.min(
+              1,
+              Math.max(0, (elapsed - p.delay) / CONFIG.entryDuration)
+            );
+            const ease = 1 - Math.pow(1 - progress, 4);
+
+            p.x = p.originX + (targetX - p.originX) * ease;
+            p.y = p.originY + (targetY - p.originY) * ease;
+
+            radiusScale *= 0.35 + 0.65 * ease;
           } else {
-            p.currentAlpha = p.baseAlpha;
-
-            // Ambient sinusoidal drift
-            const driftX =
-              Math.sin(elapsed * p.driftSpeed + p.phase) * p.driftRadius;
-            const driftY =
-              Math.cos(elapsed * (p.driftSpeed * 0.8) + p.phase) * p.driftRadius;
-
-            let targetX = p.homeX + driftX;
-            let targetY = p.homeY + driftY;
-
-            // Fast squared-distance mouse repulsion
-            if (hasActiveMouse) {
+            if (mouseActive) {
               const dx = p.x - mouse.x;
               const dy = p.y - mouse.y;
               const distSq = dx * dx + dy * dy;
 
               if (distSq < radiusSq && distSq > 0.01) {
                 const dist = Math.sqrt(distSq);
-                const force = (1 - dist / mouseInfluenceRadius) * maxMousePush;
+                const force = (1 - dist / CONFIG.mouseRadius) * CONFIG.mousePush;
                 targetX += (dx / dist) * force;
                 targetY += (dy / dist) * force;
               }
             }
 
-            // Spring return
             p.x += (targetX - p.x) * 0.14;
             p.y += (targetY - p.y) * 0.14;
           }
 
-          ctx.rect(p.x, p.y, p.size, p.size);
+          const r = p.radius * radiusScale;
+          if (r < 0.25) continue;
+
+          ctx!.moveTo(p.x + r, p.y);
+          ctx!.arc(p.x, p.y, r, 0, TWO_PI);
         }
 
-        ctx.globalAlpha = progress < 1 ? BUCKET_ALPHAS[c] * ease : BUCKET_ALPHAS[c];
-        ctx.fill();
+        ctx!.globalAlpha = ALPHAS[c] * globalFade;
+        ctx!.fill();
       }
 
-      ctx.globalAlpha = 1.0;
-      animationFrameId = requestAnimationFrame(render);
-    };
+      ctx!.globalAlpha = 1;
+      animationFrame = requestAnimationFrame(render);
+    }
 
-    const startLoop = () => {
-      cancelAnimationFrame(animationFrameId);
-      animationFrameId = requestAnimationFrame(render);
-    };
+    function startAnimation() {
+      cancelAnimationFrame(animationFrame);
+      animationFrame = requestAnimationFrame(render);
+    }
 
-    const onMouseMove = (e: MouseEvent) => {
-      const rect = container.getBoundingClientRect();
-      mouse.x = e.clientX - rect.left;
-      mouse.y = e.clientY - rect.top;
-      mouse.active = true;
-    };
+    // --------------------------------------------------
+    // EVENTS
+    // --------------------------------------------------
 
-    const onMouseLeave = () => {
+    function onMouseMove(e: MouseEvent) {
+      const rect = container!.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const inside = x >= 0 && y >= 0 && x <= rect.width && y <= rect.height;
+
+      mouse.active = inside;
+      mouse.x = inside ? x : -9999;
+      mouse.y = inside ? y : -9999;
+    }
+
+    function onMouseLeave() {
       mouse.active = false;
       mouse.x = -9999;
       mouse.y = -9999;
-    };
+    }
 
-    let resizeTimer: NodeJS.Timeout;
-    const onResize = () => {
+    function onResize() {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
-        if (!isDestroyed) {
-          updateCanvasDimensions();
-          projectParticles();
-        }
-      }, 100);
-    };
+        if (destroyed) return;
+        resizeCanvas();
+        projectParticles();
+      }, 120);
+    }
 
-    const onVisibilityChange = () => {
-      isTabVisible = !document.hidden;
-    };
+    function onVisibilityChange() {
+      tabVisible = !document.hidden;
+    }
 
     const observer = new IntersectionObserver(
       (entries) => {
-        entries.forEach((entry) => {
-          isVisible = entry.isIntersecting;
-        });
+        visible = entries[0]?.isIntersecting ?? true;
       },
-      { threshold: 0.05 }
+      { threshold: 0.01 }
     );
 
     observer.observe(container);
+
     document.addEventListener("visibilitychange", onVisibilityChange);
-    container.addEventListener("mousemove", onMouseMove, { passive: true });
-    container.addEventListener("mouseleave", onMouseLeave, { passive: true });
+    document.addEventListener("mouseleave", onMouseLeave);
+    window.addEventListener("mousemove", onMouseMove, { passive: true });
     window.addEventListener("resize", onResize, { passive: true });
 
     return () => {
-      isDestroyed = true;
-      cancelAnimationFrame(animationFrameId);
+      destroyed = true;
+
+      cancelAnimationFrame(animationFrame);
       clearTimeout(resizeTimer);
       observer.disconnect();
+
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      container.removeEventListener("mousemove", onMouseMove);
-      container.removeEventListener("mouseleave", onMouseLeave);
+      document.removeEventListener("mouseleave", onMouseLeave);
+      window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("resize", onResize);
     };
-  }, [src, onRevealComplete]);
+  }, [src]);
+
+  // --------------------------------------------------
+  // JSX
+  // --------------------------------------------------
 
   return (
     <div
       ref={containerRef}
-      className={`relative w-full h-full pointer-events-auto ${className}`}
-      aria-label="Portrait particle silhouette"
+      className={`relative w-full h-full ${className}`}
+      aria-label="Portrait made of animated grayscale particles"
       role="img"
     >
       <canvas ref={canvasRef} className="block w-full h-full" />
+
       {imageError && (
         <div className="absolute inset-0 flex items-center justify-center text-xs text-gray-500 font-mono">
-          Portrait Asset (/assets/hero_center.png)
+          Portrait image could not be loaded: {src}
         </div>
       )}
     </div>

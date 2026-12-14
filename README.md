@@ -53,7 +53,7 @@ Make sure you have the following installed:
 Clone the repository:
 
 ```bash
-git clone YOUR_REPOSITORY_URL
+git clone https://github.com/rohithkumar-kr/portfolio
 ```
 
 Navigate to the project directory:

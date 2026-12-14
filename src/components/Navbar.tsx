@@ -25,7 +25,8 @@ export default function Navbar() {
   const lastName = restName.join(" ");
 
   useEffect(() => {
-    setMounted(true);
+    const mountTimer = setTimeout(() => setMounted(true), 0);
+    return () => clearTimeout(mountTimer);
   }, []);
 
   // Track scroll position and scroll progress

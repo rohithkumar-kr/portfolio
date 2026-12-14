@@ -11,20 +11,13 @@ function hasValidLink(url?: string) {
 }
 
 
+
 function ProjectVisualPreview({ project }: { project: Project }) {
-  const imageMap: Record<string, string> = {
-    "01": "/projects/kaiken.png",
-    "02": "/projects/certiguard.png",
-    "03": "/projects/student-analyzer.png",
-  };
-
-  const imageSrc = imageMap[project.number];
-
   return (
     <div className="relative w-full h-full min-h-[250px] overflow-hidden rounded-2xl bg-[#0a0a0c]">
-      {imageSrc ? (
+      {project.image ? (
         <Image
-          src={imageSrc}
+          src={project.image}
           alt={`${project.name} screenshot`}
           fill
           priority={project.number === "01"}
@@ -37,10 +30,8 @@ function ProjectVisualPreview({ project }: { project: Project }) {
         </div>
       )}
 
-      {/* Subtle overlay */}
       <div className="absolute inset-0 bg-gradient-to-t from-black/20 via-transparent to-transparent pointer-events-none" />
 
-      {/* Border */}
       <div className="absolute inset-0 rounded-2xl ring-1 ring-inset ring-white/10 pointer-events-none" />
     </div>
   );

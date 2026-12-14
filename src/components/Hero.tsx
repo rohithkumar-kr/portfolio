@@ -7,15 +7,12 @@ import { portfolioData } from "@/data/portfolio";
 
 export default function Hero() {
   const [mounted, setMounted] = useState(false);
-  const [particlesRevealed, setParticlesRevealed] = useState(false);
 
   useEffect(() => {
     const mountTimer = setTimeout(() => setMounted(true), 60);
-    const revealTimer = setTimeout(() => setParticlesRevealed(true), 400);
 
     return () => {
       clearTimeout(mountTimer);
-      clearTimeout(revealTimer);
     };
   }, []);
 
@@ -48,7 +45,6 @@ export default function Hero() {
         <PortraitParticles
           src={portraitSrc}
           className="w-full h-full"
-          onRevealComplete={() => setParticlesRevealed(true)}
         />
       </div>
 

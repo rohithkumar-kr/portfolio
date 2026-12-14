@@ -41,14 +41,14 @@ export default function ScrollReveal({
     );
 
     if (mediaQuery.matches) {
-      setRevealed(true);
-      return;
+      const revealTimer = setTimeout(() => setRevealed(true), 0);
+      return () => clearTimeout(revealTimer);
     }
 
     // Fallback for browsers without IntersectionObserver.
     if (typeof IntersectionObserver === "undefined") {
-      setRevealed(true);
-      return;
+      const revealTimer = setTimeout(() => setRevealed(true), 0);
+      return () => clearTimeout(revealTimer);
     }
 
     const observer = new IntersectionObserver(

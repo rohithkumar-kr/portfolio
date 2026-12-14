@@ -243,7 +243,7 @@ export default function ComponentsShelf() {
 
             <p className="text-gray-400 text-sm font-light leading-relaxed">
               An interactive collection of interface systems,
-              animations, and reusable components I've designed
+              animations, and reusable components I&apos;ve designed
               and developed while building modern web experiences.
             </p>
 

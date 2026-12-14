@@ -284,6 +284,28 @@ export const portfolioData = {
       demoUrl: "#",
       repoUrl: "https://github.com/rohithkumar-kr/Student-Analyzer",
     },
+    {
+      number: "04",
+      name: "Weather Application",
+      image: "/projects/weather-app.png",
+      subtitle: "My First Web Development Project",
+      description:
+        "My first web development project, built to explore frontend development and real-time API integration. A responsive weather dashboard that allows users to search for cities and view current weather conditions, including temperature, humidity, wind speed, and weather descriptions. It also features sunrise and sunset visualization, a 24-hour temperature trend chart, and a three-day weather forecast.",
+      technologies: [
+        "HTML5",
+        "JavaScript (ES6+)",
+        "Tailwind CSS",
+        "OpenWeatherMap API",
+        "REST API Integration",
+        "Fetch API",
+        "Async/Await",
+        "Chart.js",
+        "Local Storage",
+      ],
+      imagePlaceholderText: "Weather Application Dashboard Preview",
+      demoUrl: "https://weather-application-rouge-sigma.vercel.app/",
+      repoUrl: "https://github.com/rohithkumar-kr/Weather-Application",
+    },
   ] as Project[],
 
   componentsSection: [
